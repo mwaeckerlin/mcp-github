@@ -207,7 +207,7 @@ Tool: `github_pull_requests_rest`
 |---|---|---|
 | `unauthorized` (HTTP 401) | Request missing or presenting wrong MCP_AUTH_TOKEN | Set `Authorization: Bearer $MCP_AUTH_TOKEN` header in all MCP requests |
 | `operationId ... is not allowlisted` | Wrong operation/tool family combination | List operations and pick matching family |
-| `GitHub token is not configured on the MCP server` | Server runs without `GITHUB_TOKEN` or `GITHUB_TOKEN_FILE` | Configure server-side `GITHUB_TOKEN` or `GITHUB_TOKEN_FILE` and retry |
+| `/healthz` reports `degraded` with `githubTokenConfigured: false` | No GitHub token is configured | Configure server-side `GITHUB_TOKEN` or `GITHUB_TOKEN_FILE` for authenticated operations; public read-only REST calls can still work. |
 | `GitHub authentication or permission error` | Bad token or missing scopes | Fix the scopes of the token in `GITHUB_TOKEN` or `GITHUB_TOKEN_FILE` on the server side |
 | `GitHub resource not found or not accessible` | Missing access rights or wrong identifiers | Validate org/repo/path and token grants |
 | `Tool disabled by DISABLE_TOOLS` | Server-side tool restriction | Use enabled tool or update server config |

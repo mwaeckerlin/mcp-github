@@ -13,7 +13,7 @@ Register of all tests, sorted by the [FEATURES.md](FEATURES.md) number each test
 | 3 | `unit` | `npm run test:unit` | none | temporary files and local HTTP servers on free ports, removed by each test; two test files at a time |
 | 4 | `lock` | `npm run test:lock` | none | a temporary directory with a `package.json` of stand-in groups for the runner, and a fake `docker` first in `PATH` for `tests/e2e.sh`; no stack is started |
 | 5 | `audit` | `npm run test:audit` | none | `package-lock.json`; every finding of `npm audit`, also a low one, fails the group |
-| 6 | `image` | `npm run test:image` | none | the image built by `npm run build`, containers without a network, removed by each check |
+| 6 | `image` | `npm run test:image` | none | a private build named `mwaeckerlin/mcp-github:check-<checkout hash>`, containers without a network; the tag is removed after checking |
 | 7 | `e2e` | `npm run test:e2e` | none | a fresh stack of `test/docker-compose.yml` under the project `mcp-github-main-<hash of the checkout path>`, removed with its volumes before and after |
 | 8 | `e2e-auth` | `npm run test:e2e:auth` | none | a fresh stack of `test/docker-compose.auth.yml` under the project `mcp-github-auth-<hash of the checkout path>`, removed with its volumes before and after |
 | 9 | `e2e-token-file` | `npm run test:e2e:token-file` | none | a fresh stack of `test/docker-compose.token-file.yml` under the project `mcp-github-token-file-<hash of the checkout path>`, removed with its volumes before and after |
@@ -96,6 +96,8 @@ The double check of a feature or a fix switches one line of it off: its tests th
 
 ## Image contract
 
+`npm run test:image` uses `tests/with-image.sh` to build the checkout's Dockerfile under its private tag, run `tests/image-contract.sh` on that tag and remove it. The wrapper holds `build/image-check.lock` throughout. A failed build runs no check; failed removal fails a successful check and preserves an earlier failure's exit status. `npm run build` retains its publication tag.
+
 - **F12** `tests/image-contract.sh` › skill_shipped — `/app/skills/mcp-github/SKILL.md` in the image equals `SKILL.md`.
 - **F13** `tests/image-contract.sh` › no sh, no bash, no busybox, no perl — the image is headless.
 - **F16** `tests/image-contract.sh` › healthy_without_token — the image started without `GITHUB_TOKEN` and without a network turns healthy from its own `HEALTHCHECK` (regression: the shell form needed `/bin/sh`, which the image does not carry, and Swarm stopped the task as unhealthy).
@@ -107,9 +109,13 @@ The double check of a feature or a fix switches one line of it off: its tests th
 
 ## Test runner
 
-- `tests/e2e-ownership.sh` › for main, auth and token-file, …_failed_down_ends_…_without_a_start, …_failed_final_cleanup_turns_a_green_run_red and …_red_run_keeps_its_status_after_a_failed_final_cleanup — failed cleanup prevents startup or fails a successful run; an earlier client failure retains its exit status.
+`npm run test:lock` checks the regression runner and the Docker test helpers themselves; they belong to no feature. The Docker helpers are exercised with a fake command that records calls and starts no stack.
 
-`npm run test:lock` checks the runners of the suite themselves; they belong to no feature.
+- `tests/e2e-ownership.sh` › contract_create_conflict_fails_the_case_and_removes_nothing, contract_create_without_an_id_fails_the_case_and_removes_nothing, contract_run_conflict_fails_the_case_and_removes_nothing, contract_refusal_uses_and_removes_its_container_by_id and contract_health_case_inspects_and_removes_its_container_by_id — actual image-contract functions use only IDs returned by successful creation and preserve existing conflicting containers.
+- `tests/e2e-ownership.sh` › contract_failed_removal_fails_beside_a_passed_refusal, contract_failed_removal_keeps_a_red_case_red and contract_failed_removal_fails_beside_a_passed_health_case — owned-container cleanup failures remain visible in contract results.
+- `tests/e2e-ownership.sh` › contract_interpreter_absent_on_status_127, contract_status_126_shows_no_absence, contract_status_125_shows_no_absence and contract_interpreter_that_runs_fails — a Docker failure or an executable that cannot be invoked does not establish interpreter absence.
+- `tests/e2e-ownership.sh` › for main, auth and token-file, …_failed_down_ends_…_without_a_start, …_failed_final_cleanup_turns_a_green_run_red and …_red_run_keeps_its_status_after_a_failed_final_cleanup — failed cleanup prevents startup or fails a successful run; an earlier client failure retains its exit status.
+- `tests/e2e-ownership.sh` › image_check_runs_against_a_private_build_that_is_removed_afterwards, failed_image_build_runs_no_check, failed_image_removal_turns_a_passed_check_red, failed_check_keeps_its_status_after_a_failed_image_removal and image_check_builds_nothing_while_the_lock_is_held — the actual image wrapper passes its private build to the check, preserves failure status and holds its lock through build, check and removal.
 
 - `tests/regression-lock.mjs` › one_of_five_simultaneous_invocations_runs, paused_holder_keeps_its_lock, paused_holder_finishes_after_it_continues, lock_free_after_a_normal_end, lock_stays_while_a_descendant_of_a_killed_run_runs, lock_free_after_the_descendant_of_a_killed_run_ended, leftover_lock_file_does_not_hold_the_lock: the real `tests/regression.mjs` with stand-in groups; of five runs started at once one runs and four are refused, a run stopped with `SIGSTOP` keeps the lock and finishes after `SIGCONT`, the lock is free after a normal end, a run killed while its test process works keeps the lock until that process has ended, and the lock file that stays holds no lock.
 - `tests/e2e-ownership.sh` › for main, auth and token-file …_failed_listing_keeps_the_stack_on_stop, …_on_run, …_container_of_another_owner_keeps_the_stack_on_stop, …_on_servers, …_unlabelled_container_keeps_the_stack_on_stop, …_own_then_unlabelled_container_keeps_the_stack_on_stop, …_own_stack_is_removed_under_the_names_of_the_checkout, and for run, start, servers, client and stop …_changes_nothing_while_the_lock_is_held: the real runner uses a fake Docker command that records calls and starts no stack. A failed listing, foreign owner or missing owner label preserves the stack, including a mixed listing. An owned stack is removed under this checkout's project and image names; a held checkout lock prevents mutations.

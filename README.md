@@ -147,7 +147,7 @@ To create a new issue in `mwaeckerlin/mcp-github`, call tool `github_issues_rest
 Expected behavior:
 
 - Success returns JSON containing GitHub API response data for the created issue.
-- If token or permissions are missing, you get a clear error (`GitHub token is not configured...` or `authentication or permission error`).
+- GitHub authentication or permission failures with status 401 or 403 return `GitHub authentication or permission error (<status>)`.
 - If operation/family mismatch occurs, you get an allowlist validation error.
 
 ### Verification
@@ -352,7 +352,7 @@ Handle the token like a password:
 
 - `GET /healthz` always returns HTTP `200` while the process is running (authentication is not required for this endpoint).
 - With token configured: `{ "ok": true, "status": "ready", "githubTokenConfigured": true }`
-- Without token: `{ "ok": true, "status": "degraded", "githubTokenConfigured": false, "message": "...set GITHUB_TOKEN..." }`
+- Without token: `{ "ok": true, "status": "degraded", "githubTokenConfigured": false, "message": "GitHub token is not configured, GitHub service is limited" }`
 - In degraded mode, `github_rest_list_operations` still works and is filtered to read-only (`GET`/`HEAD`) operations; public read calls can work, while write/private operations fail.
 - The image carries a `HEALTHCHECK` that asks `/healthz` and prints its answer; it runs `/usr/bin/node` directly, because the image has no shell, and asks the host and port the server listens on, `MCP_GITHUB_HOST` and `MCP_GITHUB_PORT` read as the server reads them, the loopback address for `0.0.0.0` or `::`. The container is healthy in both modes, so a compose file or a Swarm stack needs no healthcheck of its own.
 
@@ -422,7 +422,7 @@ npm start
 
 | Symptom | Cause | Action |
 |---|---|---|
-| `GitHub token is not configured on the MCP server ...` | Server started without token | Set server-side `GITHUB_TOKEN` or `GITHUB_TOKEN_FILE` to enable GitHub REST/GraphQL execution tools |
+| `/healthz` reports `degraded` with `githubTokenConfigured: false` | No GitHub token is configured | Set server-side `GITHUB_TOKEN` or `GITHUB_TOKEN_FILE` for authenticated operations. Public read-only REST calls can still work. |
 | `GITHUB_TOKEN and GITHUB_TOKEN_FILE are both set` | Both ways of giving the token are configured | Remove one of them |
 | `MCP_AUTH_TOKEN and MCP_AUTH_TOKEN_FILE are both set` | Both ways of giving the MCP token are configured | Remove one of them |
 | `GITHUB_TOKEN_FILE names <path>, which cannot be read: …` | The file does not exist, is a directory, or the server's user may not read it | Mount the secret at that path, or correct `GITHUB_TOKEN_FILE` |
