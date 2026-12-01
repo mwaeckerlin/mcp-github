@@ -12,7 +12,7 @@ Secure MCP bridge for GitHub where credentials are held only on the server side.
 This skill exists so sandboxed agents can use GitHub safely **without having a GitHub token**.
 
 - The agent/client uses only `MCP_GITHUB_URL`.
-- Only the MCP server knows and uses `GITHUB_TOKEN`.
+- Only the MCP server knows and uses the GitHub token, from `GITHUB_TOKEN` or from the file `GITHUB_TOKEN_FILE` names.
 - The token must never be copied into the sandbox.
 
 ## Local installation (deterministic)
@@ -41,7 +41,7 @@ Always run this preflight sequence:
 2. If empty, stop. You cannot use this skill until `MCP_GITHUB_URL` is available in your shell environment.
 3. If `MCP_AUTH_TOKEN` is set in your environment, you must include it in every MCP request as `Authorization: Bearer $MCP_AUTH_TOKEN`.
 4. Check `GET /healthz`.
-5. If `status` is `degraded`, GITHUB_TOKEN is missing and only public read calls are possible.
+5. If `status` is `degraded`, the server has no GitHub token (neither `GITHUB_TOKEN` nor `GITHUB_TOKEN_FILE`) and only public read calls are possible.
 6. Call `github_rest_list_operations` before any REST family call.
 
 Do not call REST/GraphQL execution tools before preflight succeeds.
@@ -207,8 +207,8 @@ Tool: `github_pull_requests_rest`
 |---|---|---|
 | `unauthorized` (HTTP 401) | Request missing or presenting wrong MCP_AUTH_TOKEN | Set `Authorization: Bearer $MCP_AUTH_TOKEN` header in all MCP requests |
 | `operationId ... is not allowlisted` | Wrong operation/tool family combination | List operations and pick matching family |
-| `GitHub token is not configured on the MCP server` | Server runs without `GITHUB_TOKEN` | Configure server-side `GITHUB_TOKEN` and retry |
-| `GitHub authentication or permission error` | Bad token or missing scopes | Fix `GITHUB_TOKEN` scopes on server side |
+| `GitHub token is not configured on the MCP server` | Server runs without `GITHUB_TOKEN` or `GITHUB_TOKEN_FILE` | Configure server-side `GITHUB_TOKEN` or `GITHUB_TOKEN_FILE` and retry |
+| `GitHub authentication or permission error` | Bad token or missing scopes | Fix the scopes of the token in `GITHUB_TOKEN` or `GITHUB_TOKEN_FILE` on the server side |
 | `GitHub resource not found or not accessible` | Missing access rights or wrong identifiers | Validate org/repo/path and token grants |
 | `Tool disabled by DISABLE_TOOLS` | Server-side tool restriction | Use enabled tool or update server config |
 | `GitHub API error (422)` with assignees | Wrong assignee username or missing `agent_assignment` | Use the `github_copilot_assign_issue` tool to assign Copilot |
@@ -217,7 +217,7 @@ Tool: `github_pull_requests_rest`
 
 GitHub's REST API **does not support assigning bot or app accounts** (such as Copilot) to issues via the standard `issues/add-assignees` endpoint with just an assignee name. Attempting this with `"assignees": ["Copilot"]` or `"assignees": ["copilot-swe-agent"]` returns:
 
-```
+```text
 422 Validation Failed: {"value":"Copilot","resource":"Issue","field":"assignees","code":"invalid"}
 ```
 

@@ -1,0 +1,16 @@
+# build context of the simulated GitHub (test/fake-github/Dockerfile, context
+# ..): the same as the .dockerignore of the repository, with the simulator let
+# through
+node_modules
+dist
+build
+.git
+.github
+*.log
+npm-debug.log*
+.DS_Store
+.env*
+**/.env*
+tests/
+test/*
+!test/fake-github

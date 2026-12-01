@@ -1,4 +1,5 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -17,15 +18,24 @@ const MISSING_GITHUB_TOKEN_MESSAGE =
 
 type ApiClient = Pick<GitHubApiClient, "callRestByOperationId" | "callGraphQl" | "assignCopilotToIssue">;
 
+/** The version of package.json, which the server reports to every MCP client. */
+export const SERVER_VERSION = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
+
 /**
  * Compares a presented token with the configured one in constant time: a
  * comparison that stops at the first differing character tells an attacker
- * through the response time how much of a guess is right.
+ * through the response time how much of a guess is right. The digests have
+ * one length, so the time tells nothing about the length of the token either.
  */
 export function sameToken(provided: string | undefined, expected: string): boolean {
-  const given = Buffer.from(provided ?? "");
-  const wanted = Buffer.from(expected);
-  return given.length === wanted.length && timingSafeEqual(given, wanted);
+  const digest = (value: string) => createHash("sha256").update(value).digest();
+  return provided !== undefined && timingSafeEqual(digest(provided), digest(expected));
+}
+
+/** The token of an `Authorization: Bearer <token>` header; the scheme in any case. */
+export function bearerToken(header: string | undefined): string | undefined {
+  const match = header?.match(/^bearer (.*)$/i);
+  return match ? match[1] : undefined;
 }
 
 function respondJson(response: ServerResponse, statusCode: number, body: Record<string, unknown>): void {
@@ -99,7 +109,7 @@ function createMcpServer(apiClient: ApiClient, disabledTools: ReadonlySet<string
   const server = new Server(
     {
       name: "mcp-github",
-      version: "1.0.0"
+      version: SERVER_VERSION
     },
     {
       capabilities: {
@@ -165,12 +175,8 @@ async function handleMcpHttpRequest(
   }
 
   if (mcpAuthToken !== undefined) {
-    const authHeader = request.headers["authorization"];
-    const bearerToken = typeof authHeader === "string" && authHeader.startsWith("Bearer ")
-      ? authHeader.slice(7)
-      : undefined;
     const queryToken = requestUrl.searchParams.get("token") ?? undefined;
-    const providedToken = bearerToken ?? queryToken;
+    const providedToken = bearerToken(request.headers["authorization"]) ?? queryToken;
 
     if (!sameToken(providedToken, mcpAuthToken)) {
       respondJson(response, 401, { error: "unauthorized", message: "Valid MCP_AUTH_TOKEN required" });

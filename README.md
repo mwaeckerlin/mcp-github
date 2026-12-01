@@ -13,8 +13,8 @@ This repository is explicitly modeled after `mwaeckerlin/openclaw-mcp-gateway`:
 Sandboxed agents should **not** hold GitHub tokens. Instead:
 
 1. The sandboxed client calls this MCP server.
-2. This MCP server (running outside the sandbox) uses the server-side `GITHUB_TOKEN`.
-3. Calls are limited to validated MCP tools and validated arguments.
+2. This MCP server (running outside the sandbox) uses the server-side token from `GITHUB_TOKEN` or from the file `GITHUB_TOKEN_FILE` names.
+3. Calls are limited to validated MCP tools and validated arguments. The REST tools accept only the operations of their family; `github_graphql` accepts any query or mutation the token permits, so the scopes of the token are the limit there.
 
 The agent does not need a GitHub token. The token is required only on the MCP server side.
 
@@ -25,6 +25,10 @@ Security properties:
 - schema-validated tool arguments
 - bounded pagination (`per_page`, `first`, `last`, `limit`, `pageSize` are clamped to `1..100`)
 - safe error shaping with token redaction
+
+### Security findings in the dependencies
+
+`npm run test:audit` fails on every finding of `npm audit`. A fixed version enters `package-lock.json` once it is two weeks old.
 
 ## Architecture / Deployment Context
 
@@ -243,22 +247,48 @@ Tool: `github_pull_requests_rest`
 
 ## Configuration
 
-> Production rule: keep `GITHUB_TOKEN` server-side only.
+> Production rule: keep the token, `GITHUB_TOKEN` or the file `GITHUB_TOKEN_FILE` names, server-side only.
 
 ### Server configuration
 
 | Variable | Required | Description |
 |---|---|---|
-| `GITHUB_TOKEN` | no | GitHub token used by the server (never passed to sandbox); if missing, server starts in degraded mode: public read calls can work, while private and write operations fail |
+| `GITHUB_TOKEN` | no | GitHub token used by the server (never passed to sandbox); if neither it nor `GITHUB_TOKEN_FILE` is set, server starts in degraded mode: public read calls can work, while private and write operations fail |
+| `GITHUB_TOKEN_FILE` | no | Path of a file that holds the GitHub token, typically a Docker secret such as `/run/secrets/github_token` (default empty: off); the server removes the spaces and line breaks around the token; a missing, unreadable or empty file, or a line break or another control character inside the token, prevents the server from starting, with a message that names the variable and the path; `GITHUB_TOKEN` and `GITHUB_TOKEN_FILE` together prevent the server from starting |
 | `MCP_AUTH_TOKEN` | no | Shared secret token for MCP endpoint authentication; if set, all MCP requests must supply this token via `Authorization: Bearer <token>` header or `?token=<token>` query parameter; `/healthz` is exempt |
-| `GITHUB_API_URL` | no | Base URL of the GitHub API for REST and GraphQL (default `https://api.github.com`); set it for a GitHub Enterprise Server, for example `https://github.example.com/api/v3`; an address without `http://` or `https://` stops the start with an error; an `http://` address sends `GITHUB_TOKEN` unencrypted and belongs on a closed network only, like the test stack |
+| `MCP_AUTH_TOKEN_FILE` | no | Path of a file that holds `MCP_AUTH_TOKEN`, typically a Docker secret such as `/run/secrets/mcp_auth_token` (default empty: off); the same rules as `GITHUB_TOKEN_FILE`; `MCP_AUTH_TOKEN` and `MCP_AUTH_TOKEN_FILE` together prevent the server from starting |
+| `GITHUB_API_URL` | no | Base URL of the GitHub API for REST and GraphQL (default `https://api.github.com`); set it for a GitHub Enterprise Server, for example `https://github.example.com/api/v3`; an address without `http://` or `https://` prevents the server from starting, with an error; an `http://` address sends the token unencrypted and belongs on a closed network only, like the test stack |
 | `MCP_GITHUB_HOST` | no | Bind host (default `0.0.0.0`) |
 | `MCP_GITHUB_PORT` | no | Bind port (default `4000`) |
 | `DISABLE_TOOLS` | no | Comma-separated MCP tool names to disable |
 
+### Token from a Docker secret
+
+A token in the environment shows in `docker inspect` and in the environment of every process of the container. A Docker secret keeps it in a file under `/run/secrets`, which `GITHUB_TOKEN_FILE` names:
+
+```yaml
+services:
+  mcp-github:
+    image: mwaeckerlin/mcp-github
+    secrets:
+      - github_token
+    environment:
+      GITHUB_TOKEN_FILE: /run/secrets/github_token
+
+secrets:
+  github_token:
+    external: true
+```
+
+`docker secret create github_token -` reads the token from standard input in a Swarm, so it never stands on a command line; a compose file outside a Swarm names the file instead of `external: true`. Set either `GITHUB_TOKEN` or `GITHUB_TOKEN_FILE`: with both the server refuses to start, because nothing tells which of the two tokens is meant.
+
+### Ports
+
+The server listens on port `4000`. [docker-compose.yml](docker-compose.yml) publishes it on every address of the host, IPv4 and IPv6, as long as `BIND_ADDRESS` is unset or empty. `BIND_ADDRESS` limits it to one address of the host: `127.0.0.1` serves the local machine alone, an IPv6 address stands in brackets, such as `[::1]`. `0.0.0.0` publishes on every IPv4 address and on no IPv6 address. Where the sandbox reaches the server over a Docker network, publish no port at all.
+
 ### Authentication setup (MCP_AUTH_TOKEN)
 
-When `MCP_AUTH_TOKEN` is set on the server, the sandbox must present the same token in every MCP request. The `/healthz` endpoint is not protected and can always be polled for readiness.
+When `MCP_AUTH_TOKEN` is set on the server, or `MCP_AUTH_TOKEN_FILE` names a Docker secret that holds it, the sandbox must present the same token in every MCP request. The `/healthz` endpoint is not protected and can always be polled for readiness. Without `MCP_AUTH_TOKEN` the server accepts every MCP request, so a server on a published port without it sets `BIND_ADDRESS=127.0.0.1`.
 
 On the server, set the shared secret:
 ```bash
@@ -294,7 +324,7 @@ Handle the token like a password:
 - With token configured: `{ "ok": true, "status": "ready", "githubTokenConfigured": true }`
 - Without token: `{ "ok": true, "status": "degraded", "githubTokenConfigured": false, "message": "...set GITHUB_TOKEN..." }`
 - In degraded mode, `github_rest_list_operations` still works and is filtered to read-only (`GET`/`HEAD`) operations; public read calls can work, while write/private operations fail.
-- The image carries a `HEALTHCHECK` that asks `/healthz` and prints its answer; it runs `/usr/bin/node` directly, because the image has no shell. The container is healthy in both modes, so a compose file or a Swarm stack needs no healthcheck of its own.
+- The image carries a `HEALTHCHECK` that asks `/healthz` and prints its answer; it runs `/usr/bin/node` directly, because the image has no shell, and asks the host and port the server listens on, `MCP_GITHUB_HOST` and `MCP_GITHUB_PORT` read as the server reads them, the loopback address for `0.0.0.0` or `::`. The container is healthy in both modes, so a compose file or a Swarm stack needs no healthcheck of its own.
 
 ### Client configuration (sandbox/agent environment)
 
@@ -371,7 +401,7 @@ Tests:
 npm test
 ```
 
-`npm test` runs the feature register check, the unit tests, the image contract and both end-to-end suites in `test/`; the pipeline runs the same command. The main suite (`test/docker-compose.yml`) sends every tool call through the server to `test/fake-github`, a simulated GitHub API that answers with responses recorded from the public GitHub API and rejects requests without the simulated token; `test/fake-github/record-fixtures.py` records them again, without a token. Its networks are internal: no container of the stack reaches the internet, so no test touches the real GitHub or needs a real token. The second suite (`test/docker-compose.auth.yml`) covers `MCP_AUTH_TOKEN` and the degraded mode without a GitHub token. `npm run deploy` pushes the image; the image is built, tested and published for `linux/amd64` and `linux/arm64` by the reusable workflow of [mwaeckerlin/scratch](https://github.com/mwaeckerlin/scratch#publishing-on-docker-hub).
+`npm test` runs the groups of [TESTS.md](TESTS.md) in one regression run: the feature register check, the compose contract (every published port lies on every address of the host unless `BIND_ADDRESS` names one), the unit tests, the dependency audit, the image contract and the three end-to-end suites in `test/`; a failed group does not stop the others, an interrupted run resumes where it was cut off, `npm test -- --from <ID> --to <ID>` runs a range, and the pipeline runs the same command. The main suite (`test/docker-compose.yml`) sends every tool call through the server to `test/fake-github`, a simulated GitHub API that answers with responses recorded from the public GitHub API and rejects requests without the simulated token; `test/fake-github/record-fixtures.py` records them again, without a token. Its networks are internal: no container of the stack reaches the internet, so no test touches the real GitHub or needs a real token. The second suite (`test/docker-compose.auth.yml`) covers `MCP_AUTH_TOKEN` and the degraded mode without a GitHub token. The third (`test/docker-compose.token-file.yml`, values in `test/token-file.env`) gives one server its token as a Docker secret through `GITHUB_TOKEN_FILE` and runs a second one without any token, which gets GitHub's own 401; the image contract checks that a missing or empty token file, a directory, a token file whose token holds a line break and a token in both variables, and the same for `MCP_AUTH_TOKEN_FILE`, prevent the server from starting; an unreadable file is checked by the unit tests. `npm run deploy` pushes the image; the image is built, tested and published for `linux/amd64` and `linux/arm64` by the reusable workflow of [mwaeckerlin/scratch](https://github.com/mwaeckerlin/scratch#publishing-on-docker-hub).
 
 ## Safe Usage Rules
 
@@ -385,8 +415,15 @@ npm test
 
 | Symptom | Cause | Action |
 |---|---|---|
-| `GitHub token is not configured on the MCP server ...` | Server started without token | Set server-side `GITHUB_TOKEN` to enable GitHub REST/GraphQL execution tools |
+| `GitHub token is not configured on the MCP server ...` | Server started without token | Set server-side `GITHUB_TOKEN` or `GITHUB_TOKEN_FILE` to enable GitHub REST/GraphQL execution tools |
+| `GITHUB_TOKEN and GITHUB_TOKEN_FILE are both set` | Both ways of giving the token are configured | Remove one of them |
+| `MCP_AUTH_TOKEN and MCP_AUTH_TOKEN_FILE are both set` | Both ways of giving the MCP token are configured | Remove one of them |
+| `GITHUB_TOKEN_FILE names <path>, which cannot be read: …` | The file does not exist, is a directory, or the server's user may not read it | Mount the secret at that path, or correct `GITHUB_TOKEN_FILE` |
+| `GITHUB_TOKEN_FILE names <path>, which is empty` | The secret holds no token | Recreate the secret with the token |
+| `GITHUB_TOKEN_FILE names <path>, which holds a line break inside the token`, `GITHUB_TOKEN holds a control character inside the token` | The token has a line break or another control character inside, often two tokens or a text pasted into the secret | Recreate the secret, or set the variable, with the token alone |
 | `operationId ... is not allowlisted for tool ...` | Wrong tool family | Query `github_rest_list_operations` and use matching family |
+| `parameters.baseUrl is a request option of the GitHub client and is not accepted` | A call names `baseUrl`, `url`, `method`, `request`, `headers` or `mediaType` among its parameters, or `baseUrl`, `request`, `headers` or `mediaType` among its GraphQL variables | Leave them out: the server calls the GitHub API of `GITHUB_API_URL` with the method of the operation and its own headers |
+| `parameters.owner must not be empty and must not hold a «.» or «..» path segment` | A path value is empty or holds `.` or `..` | Give the real name of the owner, repository, branch or file |
 | `GitHub authentication or permission error (401/403)` | Invalid token or insufficient scopes | Rotate token or add required scopes |
 | `GitHub resource not found or not accessible` | Missing permission or wrong resource | Validate owner/repo/resource access |
 | `Tool disabled by DISABLE_TOOLS` | Tool explicitly disabled | Remove from `DISABLE_TOOLS` or call different tool |

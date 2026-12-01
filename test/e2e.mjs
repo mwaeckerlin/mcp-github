@@ -186,6 +186,30 @@ async function main() {
       }
     }
 
+    // NEGATIVE: owner «..» and repo «admin» would resolve /repos/{owner}/{repo}
+    // to /admin; the server refuses the call before it sends a request.
+    {
+      const refusal = /must not be empty and must not hold a «\.» or «\.\.» path segment/;
+      try {
+        const r = await client.callTool({
+          name: "github_repositories_rest",
+          arguments: { operationId: "repos/get", parameters: { owner: "..", repo: "admin" } }
+        });
+        const text = firstTextContent(r.content)?.text ?? "";
+        if (r.isError && refusal.test(text)) {
+          pass("path value «..» → refused by the server");
+        } else {
+          fail("path value «..» → expected refusal", JSON.stringify(r.content).slice(0, 200));
+        }
+      } catch (e) {
+        if (refusal.test(e.message ?? "")) {
+          pass("path value «..» → refused by the server");
+        } else {
+          fail("path value «..» → unexpected exception", e.message);
+        }
+      }
+    }
+
     // ------------------------------------------- github_users_orgs_teams_rest
     // POSITIVE: Must call GitHub API and return authenticated user data.
     try {

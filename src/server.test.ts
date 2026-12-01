@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { McpError, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
-import { runToolWithArguments, sameToken } from "./server.js";
+import { bearerToken, runToolWithArguments, sameToken } from "./server.js";
 import { getToolDefinitions, getOperationFamily, listOperationMappings } from "./tools.js";
 import { REST_TOOL_FAMILY_NAMES } from "./tool-families.js";
 
@@ -340,5 +340,13 @@ test("sameToken: rejects a shorter or longer token", () => {
 
 test("sameToken: rejects a missing token", () => {
   assert.equal(sameToken(undefined, "s3cret-token"), false);
+});
+
+test("bearerToken: takes the token after the scheme Bearer in any case", () => {
+  assert.equal(bearerToken("Bearer abc"), "abc");
+  assert.equal(bearerToken("bearer abc"), "abc");
+  assert.equal(bearerToken("BEARER abc"), "abc");
+  assert.equal(bearerToken("Basic abc"), undefined);
+  assert.equal(bearerToken(undefined), undefined);
 });
 

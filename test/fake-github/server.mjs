@@ -4,7 +4,8 @@
  * Answers the requests of test/e2e.mjs with fixtures fetched once from the
  * public GitHub API (fixtures/*.json: status and body). Every request must carry
  * the token of the simulation, so the tests also prove that mcp-github sends
- * its GITHUB_TOKEN; without it the answer is 401 like GitHub's.
+ * its token; without it the answer is GitHub's own 401, recorded from
+ * GET /user without a token (fixtures/unauthenticated.json).
  */
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
@@ -43,7 +44,8 @@ createServer((request, response) => {
   if (url.pathname === "/healthz") return send(response, 200, { ok: true });
   const auth = request.headers.authorization ?? "";
   if (!TOKEN || !auth.endsWith(` ${TOKEN}`)) {
-    return send(response, 401, { message: "Requires authentication", status: "401" });
+    const { status, body } = fixture("unauthenticated");
+    return send(response, status, body);
   }
   if (request.method === "POST" && url.pathname === "/graphql") {
     let raw = "";

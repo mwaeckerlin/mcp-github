@@ -34,6 +34,8 @@ RECORD = {
     'deployments': '/repos/octocat/Hello-World/deployments?per_page=1',
     'rate-limit': '/rate_limit',
     'org-projects': '/orgs/github/projects?per_page=1',
+    # recorded without a token, so GitHub refuses it: the answer to a request without one
+    'unauthenticated': '/user',
 }
 
 

@@ -2,8 +2,16 @@
 # internal, so no container of this stack reaches the internet: every GitHub
 # call of mcp-github ends at the simulation, and a test can never touch the
 # real GitHub or need a real token.
+# tests/e2e.sh names the compose project, the server image and the owner label
+# of the stack; the machine queue attributes the containers to the run that
+# started them, and tests/e2e.sh removes only a stack whose containers carry its owner
+x-labels: &labels
+  claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+  mcp-github.e2e-owner: ${E2E_OWNER:?run the stack through tests/e2e.sh}
+
 services:
   fake-github:
+    labels: *labels
     build:
       context: ..
       dockerfile: test/fake-github/Dockerfile
@@ -18,10 +26,11 @@ services:
       retries: 30
 
   mcp-github:
+    labels: *labels
     build:
       context: ..
       dockerfile: Dockerfile
-    image: mwaeckerlin/mcp-github
+    image: ${E2E_SERVER_IMAGE:?run the stack through tests/e2e.sh}
     # SECURITY: the GITHUB_TOKEN exists only in this container. The test-client
     # shares the MCP network with it and has no route to fake-github.
     networks:
@@ -38,6 +47,7 @@ services:
     # no healthcheck here: the test-client waits for the HEALTHCHECK of the image
 
   test-client:
+    labels: *labels
     build:
       context: ..
       dockerfile: test/Dockerfile

@@ -1,12 +1,20 @@
 # MCP_AUTH_TOKEN and the degraded mode, end to end and without a GitHub token:
 # the server has no GITHUB_TOKEN, so this stack runs anywhere, the GitHub
 # Actions runners included.
+# tests/e2e.sh names the compose project, the server image and the owner label
+# of the stack; the machine queue attributes the containers to the run that
+# started them, and tests/e2e.sh removes only a stack whose containers carry its owner
+x-labels: &labels
+  claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+  mcp-github.e2e-owner: ${E2E_OWNER:?run the stack through tests/e2e.sh}
+
 services:
   mcp-github-auth:
+    labels: *labels
     build:
       context: ..
       dockerfile: Dockerfile
-    image: mwaeckerlin/mcp-github
+    image: ${E2E_SERVER_IMAGE:?run the stack through tests/e2e.sh}
     networks:
       - mcp-github-auth
     environment:
@@ -16,6 +24,7 @@ services:
     # no healthcheck here: the test client waits for the HEALTHCHECK of the image
 
   test-client-auth:
+    labels: *labels
     build:
       context: ..
       dockerfile: test/Dockerfile

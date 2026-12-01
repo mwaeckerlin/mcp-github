@@ -25,11 +25,11 @@ _fail() { FAIL=$((FAIL + 1)); FAILED_NAMES+=("$1"); echo "  FAIL  $1: $2"; }
 # Absence of the interpreter is the pass condition, so the image itself must be
 # present — otherwise every check would "pass" on a nonexistent image.
 _image_exists() {
-    local image="$1"
-    if docker image inspect "${image}" > /dev/null 2>&1; then
+    local image="$1" output
+    if output=$(docker image inspect --format '{{.Id}}' "${image}" 2>&1); then
         return 0
     fi
-    _fail "${image}_image_exists" "image not built — run 'npm run build' first"
+    _fail "${image}_image_exists" "docker image inspect ${image} failed (run 'npm run build' first if the image is not built): ${output}"
     return 1
 }
 
@@ -41,6 +41,82 @@ _no_interpreter() {
     else
         _pass "${image}_no_${name}"
     fi
+}
+
+# the container must end on its own with a non-zero status and print the
+# expected message; 30s is the bound for a start on a loaded machine, the
+# server ends within a second when it refuses (no event marks a start that
+# never ends, so the bound is the verdict for that case). The container runs
+# detached and `docker wait` carries the bound: an attached `docker run` hands
+# the SIGTERM of `timeout` to node, which runs as PID 1 without a handler and
+# ignores it, so the check never ended and the container kept running.
+# With TOKEN_FILE_CONTENT set, that content goes into the container as
+# /app/token with `docker cp` before the start, so the image itself reads a
+# token file of a given content without a host mount.
+_start_refused() {
+    local image="$1" name="$2" expected="$3"
+    shift 3
+    local container="mcp-github-refused-$$-${name}" output status waited source
+    if ! output=$(docker create --name "${container}" --label "claude.machine-run=${PACTA_LOCK_HOLDER_MACHINE:-}" --pull=never --network none "$@" "${image}" 2>&1); then
+        docker rm -f "${container}" > /dev/null 2>&1
+        _fail "${image}_${name}" "the container could not be created: ${output}"
+        return
+    fi
+    if [[ -n "${TOKEN_FILE_CONTENT:-}" ]]; then
+        source=$(mktemp)
+        printf '%s' "${TOKEN_FILE_CONTENT}" > "${source}"
+        chmod 644 "${source}"
+        output=$(docker cp "${source}" "${container}:/app/token" 2>&1)
+        status=$?
+        rm -f "${source}"
+        if [[ ${status} -ne 0 ]]; then
+            docker rm -f "${container}" > /dev/null 2>&1
+            _fail "${image}_${name}" "the token file could not be copied into the container: ${output}"
+            return
+        fi
+    fi
+    if ! output=$(docker start "${container}" 2>&1); then
+        docker rm -f "${container}" > /dev/null 2>&1
+        _fail "${image}_${name}" "the container could not be started: ${output}"
+        return
+    fi
+    status=$(timeout -k 5 30 docker wait "${container}" 2>&1)
+    waited=$?
+    output=$(docker logs "${container}" 2>&1)
+    docker rm -f "${container}" > /dev/null 2>&1
+    if [[ ${waited} -eq 124 || ${waited} -eq 137 ]]; then
+        _fail "${image}_${name}" "the server started instead of refusing: still running after 30s"
+    elif [[ ${waited} -ne 0 ]]; then
+        _fail "${image}_${name}" "docker wait failed: ${status}"
+    elif [[ "${status}" == "0" ]]; then
+        _fail "${image}_${name}" "ended with status 0: ${output}"
+    elif [[ "${output}" != *"${expected}"* ]]; then
+        _fail "${image}_${name}" "message «${output}» lacks «${expected}»"
+    elif [[ "${output}" == *_that_must_not_be_printed* ]]; then
+        _fail "${image}_${name}" "the message prints the token"
+    else
+        _pass "${image}_${name}"
+    fi
+}
+
+# the container reports its health itself; no event reaches this script, so the
+# state is read every second, at most 30 times
+_healthy() {
+    local image="$1" name="$2"
+    shift 2
+    local container="mcp-github-health-$$-${name}" state=""
+    docker run -d --name "${container}" --label "claude.machine-run=${PACTA_LOCK_HOLDER_MACHINE:-}" --pull=never --network none --health-interval=2s "$@" "${image}" > /dev/null
+    for _ in $(seq 1 30); do
+        state=$(docker inspect --format '{{.State.Health.Status}}' "${container}" 2>/dev/null)
+        [[ "${state}" == "healthy" ]] && break
+        sleep 1
+    done
+    if [[ "${state}" == "healthy" ]]; then
+        _pass "${image}_${name}"
+    else
+        _fail "${image}_${name}" "health «${state}»: $(docker inspect --format '{{range .State.Health.Log}}{{.Output}}{{end}}' "${container}" 2>&1 | tail -n 3)"
+    fi
+    docker rm -f "${container}" > /dev/null 2>&1
 }
 
 echo "==> Image contract: headless images"
@@ -63,20 +139,36 @@ for image in "$@"; do
     # GitHub token; it must run without a shell, because the image has none
     # (regression: the shell form `CMD node -e …` never ran, Swarm killed the
     # task as unhealthy while the server listened)
-    NAME="mcp-github-health-$$"
-    docker run -d --name "${NAME}" --pull=never --network none --health-interval=2s "${image}" > /dev/null
-    STATE=""
-    for _ in $(seq 1 30); do
-        STATE=$(docker inspect --format '{{.State.Health.Status}}' "${NAME}" 2>/dev/null)
-        [[ "${STATE}" == "healthy" ]] && break
-        sleep 1
-    done
-    if [[ "${STATE}" == "healthy" ]]; then
-        _pass "${image}_healthy_without_token"
-    else
-        _fail "${image}_healthy_without_token" "health «${STATE}»: $(docker inspect --format '{{range .State.Health.Log}}{{.Output}}{{end}}' "${NAME}" 2>&1 | tail -n 3)"
-    fi
-    docker rm -f "${NAME}" > /dev/null 2>&1
+    # It asks the address the server listens on: the default, another port, an
+    # IPv6 host, and values with spaces or blank, which both read the same way
+    _healthy "${image}" healthy_without_token
+    _healthy "${image}" healthy_on_another_port -e MCP_GITHUB_PORT=4100
+    _healthy "${image}" healthy_on_an_ipv6_host -e MCP_GITHUB_HOST=::1 -e MCP_GITHUB_PORT=4200
+    _healthy "${image}" healthy_with_a_padded_port_and_host -e "MCP_GITHUB_HOST= ::1 " -e "MCP_GITHUB_PORT= 4300 "
+    _healthy "${image}" healthy_with_a_blank_port_and_host -e "MCP_GITHUB_HOST=   " -e "MCP_GITHUB_PORT=   "
+    # a token file that cannot serve prevents the server from starting, with a
+    # message that names the variable and the path; GITHUB_TOKEN beside it is a
+    # start error that names both. A server that starts anyway is still running
+    # after the time limit, which fails the check; no part of the token ever
+    # appears in the message.
+    _start_refused "${image}" token_and_token_file "GITHUB_TOKEN and GITHUB_TOKEN_FILE are both set" \
+        -e GITHUB_TOKEN=ghp_value_that_must_not_be_printed -e GITHUB_TOKEN_FILE=/dev/null
+    _start_refused "${image}" token_file_missing "GITHUB_TOKEN_FILE names /run/secrets/github_token, which cannot be read: it does not exist" \
+        -e GITHUB_TOKEN_FILE=/run/secrets/github_token
+    _start_refused "${image}" token_file_empty "GITHUB_TOKEN_FILE names /dev/null, which is empty" \
+        -e GITHUB_TOKEN_FILE=/dev/null
+    _start_refused "${image}" token_file_directory "GITHUB_TOKEN_FILE names /app, which cannot be read: it is a directory" \
+        -e GITHUB_TOKEN_FILE=/app
+    TOKEN_FILE_CONTENT=$'ghp_value_that_must_not_be_printed\nsecond_line_that_must_not_be_printed\n' \
+        _start_refused "${image}" token_file_line_break "GITHUB_TOKEN_FILE names /app/token, which holds a line break inside the token" \
+        -e GITHUB_TOKEN_FILE=/app/token
+    # the token of the MCP endpoint follows the same rules as the GitHub token
+    _start_refused "${image}" mcp_auth_token_and_token_file "MCP_AUTH_TOKEN and MCP_AUTH_TOKEN_FILE are both set" \
+        -e MCP_AUTH_TOKEN=mcp_value_that_must_not_be_printed -e MCP_AUTH_TOKEN_FILE=/dev/null
+    _start_refused "${image}" mcp_auth_token_file_missing "MCP_AUTH_TOKEN_FILE names /run/secrets/mcp_auth_token, which cannot be read: it does not exist" \
+        -e MCP_AUTH_TOKEN_FILE=/run/secrets/mcp_auth_token
+    _start_refused "${image}" mcp_auth_token_file_empty "MCP_AUTH_TOKEN_FILE names /dev/null, which is empty" \
+        -e MCP_AUTH_TOKEN_FILE=/dev/null
 done
 
 echo ""

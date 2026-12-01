@@ -1,4 +1,8 @@
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { refuseUnsafePathValues } from "./validation.js";
+
+/** The route the assignment posts to; owner and repo stand in its path. */
+export const ASSIGNEES_PATH = "/repos/{owner}/{repo}/issues/{issue_number}/assignees";
 
 export type CopilotToolName = "github_copilot_assign_issue";
 
@@ -44,6 +48,7 @@ export function validateCopilotAssignArguments(argumentsValue: unknown): Copilot
   if (typeof issue_number !== "number" || !Number.isInteger(issue_number) || issue_number < 1) {
     throw new McpError(ErrorCode.InvalidParams, "issue_number must be a positive integer");
   }
+  refuseUnsafePathValues(ASSIGNEES_PATH, { owner, repo }, "arguments");
 
   let agent_assignment: AgentAssignment | undefined;
   if (args.agent_assignment !== undefined) {

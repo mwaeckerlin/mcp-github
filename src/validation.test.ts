@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { listOperationMappings } from "./tools.js";
 import { loadServerConfigFromEnv, validateGraphQlArguments, validateOperationListArguments, validateRestCallArguments } from "./validation.js";
@@ -53,6 +56,24 @@ test("loadServerConfigFromEnv: accepts whitespace-only GITHUB_TOKEN as undefined
 test("loadServerConfigFromEnv: loads MCP_AUTH_TOKEN from env", () => {
   const config = loadServerConfigFromEnv({ MCP_AUTH_TOKEN: "my-secret-token" });
   assert.equal(config.mcpAuthToken, "my-secret-token");
+});
+
+test("loadServerConfigFromEnv: takes MCP_AUTH_TOKEN from the file MCP_AUTH_TOKEN_FILE names", () => {
+  const directory = mkdtempSync(join(tmpdir(), "mcp-github-auth-"));
+  const path = join(directory, "mcp_auth_token");
+  writeFileSync(path, "token-from-file\n");
+  try {
+    assert.equal(loadServerConfigFromEnv({ MCP_AUTH_TOKEN_FILE: path }).mcpAuthToken, "token-from-file");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("loadServerConfigFromEnv: MCP_AUTH_TOKEN and MCP_AUTH_TOKEN_FILE together prevent the server from starting", () => {
+  assert.throws(
+    () => loadServerConfigFromEnv({ MCP_AUTH_TOKEN: "my-secret-token", MCP_AUTH_TOKEN_FILE: "/run/secrets/mcp_auth_token" }),
+    (error: Error) => /MCP_AUTH_TOKEN and MCP_AUTH_TOKEN_FILE are both set/.test(error.message) && !error.message.includes("my-secret-token")
+  );
 });
 
 test("loadServerConfigFromEnv: trims MCP_AUTH_TOKEN whitespace", () => {

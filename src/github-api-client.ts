@@ -1,8 +1,8 @@
 import { Octokit } from "@octokit/core";
-import { graphql } from "@octokit/graphql";
+import type { graphql } from "@octokit/graphql";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { loadRestOperations } from "./openapi-operations.js";
-import type { AgentAssignment } from "./copilot-tools.js";
+import { ASSIGNEES_PATH, type AgentAssignment } from "./copilot-tools.js";
 
 const OPERATION_REGISTRY = new Map(loadRestOperations().map((operation) => [operation.operationId, operation]));
 
@@ -18,15 +18,11 @@ export class GitHubApiClient {
   private readonly graphqlWithAuth: typeof graphql;
 
   constructor(githubToken?: string, baseUrl = "https://api.github.com") {
+    registerSecret(githubToken);
     this.octokit = githubToken ? new Octokit({ auth: githubToken, baseUrl }) : new Octokit({ baseUrl });
-    this.graphqlWithAuth = githubToken
-      ? graphql.defaults({
-        baseUrl,
-        headers: {
-          authorization: `token ${githubToken}`
-        }
-      })
-      : graphql.defaults({ baseUrl });
+    // the GraphQL client of the same Octokit: its auth hook sets the
+    // Authorization header after the call's own options, as for REST
+    this.graphqlWithAuth = this.octokit.graphql;
   }
 
   async callRestByOperationId(operationId: string, parameters: Record<string, unknown>): Promise<RestCallResult> {
@@ -80,7 +76,7 @@ export class GitHubApiClient {
       if (agentAssignment?.model) agentAssignmentBody.model = agentAssignment.model;
 
       const response = await this.octokit.request(
-        "POST /repos/{owner}/{repo}/issues/{issue_number}/assignees",
+        `POST ${ASSIGNEES_PATH}`,
         {
           owner,
           repo,
@@ -144,8 +140,23 @@ export function normalizeGitHubError(error: unknown): McpError {
   return new McpError(ErrorCode.InternalError, `GitHub API request failed: ${message}`);
 }
 
+const CONFIGURED_SECRETS = new Set<string>();
+
+/**
+ * Makes redactSecrets replace this value and its URL-encoded form wherever
+ * they stand, also a token without one of GitHub's prefixes.
+ */
+export function registerSecret(secret: string | undefined): void {
+  if (secret !== undefined && secret.length > 0) {
+    CONFIGURED_SECRETS.add(secret);
+    CONFIGURED_SECRETS.add(encodeURIComponent(secret));
+  }
+}
+
 export function redactSecrets(value: string): string {
-  return value
+  let result = value;
+  for (const secret of CONFIGURED_SECRETS) result = result.split(secret).join("[redacted-token]");
+  return result
     .replace(/(gh[opsur]_[A-Za-z0-9_]+)/g, "[redacted-token]")
     .replace(/(github_pat_[A-Za-z0-9_]+)/g, "[redacted-token]");
 }

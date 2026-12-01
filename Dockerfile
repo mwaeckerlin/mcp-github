@@ -14,11 +14,14 @@ ENV MCP_GITHUB_HOST=0.0.0.0
 ENV MCP_GITHUB_PORT=4000
 ENV NODE_OPTIONS=--use-bundled-ca
 COPY --from=build /app/dist /app/dist
+# the server reports the version of package.json to its MCP clients
+COPY --from=build /app/package.json /app/package.json
 COPY --from=modules /app/node_modules node_modules
 COPY --from=build /app/SKILL.md /app/skills/mcp-github/SKILL.md
-# exec form: the image has no shell to run the shell form
+# exec form: the image has no shell to run the shell form; the check takes the
+# address from the same function as the server (dist/listen-address.js)
 HEALTHCHECK --interval=5s --timeout=30s --start-period=10s --retries=60 \
-  CMD ["/usr/bin/node", "-e", "fetch('http://127.0.0.1:4000/healthz').then(async (r)=>{console.log(await r.text());process.exit(r.ok?0:1)}).catch((e)=>{console.log('not answering: '+e.message);process.exit(1)})"]
+  CMD ["/usr/bin/node", "/app/dist/healthcheck.js"]
 CMD ["dist/server.js"]
 
 FROM production

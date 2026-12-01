@@ -1,0 +1,89 @@
+# GITHUB_TOKEN_FILE end to end: mcp-github-token-file reads its token from a
+# Docker secret, and the simulated GitHub accepts it; mcp-github-no-token runs
+# without any token and gets GitHub's own 401. Both networks are internal, so
+# no container of this stack reaches the internet. Only mcp-github-token-file
+# builds the image, both servers run it; MCP_GITHUB_IMAGE names another tag of
+# it for both, which npm run test:e2e:token-file:servers starts without building.
+# Run with: npm run test:e2e:token-file
+# tests/e2e.sh names the compose project, the server image and the owner label
+# of the stack; the machine queue attributes the containers to the run that
+# started them, and tests/e2e.sh removes only a stack whose containers carry its owner
+x-labels: &labels
+  claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
+  mcp-github.e2e-owner: ${E2E_OWNER:?run the stack through tests/e2e.sh}
+
+services:
+  fake-github:
+    labels: *labels
+    build:
+      context: ..
+      dockerfile: test/fake-github/Dockerfile
+    networks:
+      - mcp-github-upstream
+    environment:
+      SIMULATED_GITHUB_TOKEN: ${SIMULATED_GITHUB_TOKEN:?run with --env-file token-file.env}
+    healthcheck:
+      test: ["CMD", "/usr/bin/node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>r.ok?process.exit(0):process.exit(1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  mcp-github-token-file:
+    labels: *labels
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: ${E2E_SERVER_IMAGE:?run the stack through tests/e2e.sh}
+    pull_policy: never
+    networks:
+      - mcp-github-test-client
+      - mcp-github-upstream
+    secrets:
+      - github_token
+    environment:
+      GITHUB_TOKEN_FILE: /run/secrets/github_token
+      GITHUB_API_URL: http://fake-github:8080
+    depends_on:
+      fake-github:
+        condition: service_healthy
+
+  mcp-github-no-token:
+    labels: *labels
+    image: ${E2E_SERVER_IMAGE:?run the stack through tests/e2e.sh}
+    pull_policy: never
+    networks:
+      - mcp-github-test-client
+      - mcp-github-upstream
+    environment:
+      GITHUB_API_URL: http://fake-github:8080
+    depends_on:
+      fake-github:
+        condition: service_healthy
+
+  test-client-token-file:
+    labels: *labels
+    build:
+      context: ..
+      dockerfile: test/Dockerfile
+    command: ["e2e-token-file.mjs"]
+    networks:
+      - mcp-github-test-client
+    environment:
+      MCP_GITHUB_TOKEN_FILE_URL: http://mcp-github-token-file:4000
+      MCP_GITHUB_NO_TOKEN_URL: http://mcp-github-no-token:4000
+    depends_on:
+      mcp-github-token-file:
+        condition: service_healthy
+      mcp-github-no-token:
+        condition: service_healthy
+
+secrets:
+  # compose copies the value into the container as /run/secrets/github_token
+  github_token:
+    environment: GITHUB_TOKEN_SECRET
+
+networks:
+  mcp-github-test-client:
+    internal: true
+  mcp-github-upstream:
+    internal: true

@@ -2,6 +2,8 @@ import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { loadRestOperations } from "./openapi-operations.js";
 import { getOperationFamily } from "./tools.js";
 import { REST_TOOL_FAMILY_NAMES, type RestToolFamilyName } from "./tool-families.js";
+import { effectiveListenAddress } from "./listen-address.js";
+import { loadToken } from "./token-file.js";
 
 const OPERATION_REGISTRY = new Map(loadRestOperations().map((operation) => [operation.operationId, operation]));
 const PAGE_SIZE_KEYS = new Set(["per_page", "perPage", "first", "last", "limit", "pageSize"]);
@@ -57,15 +59,10 @@ function parseDisabledTools(disabledToolsValue: string | undefined): ReadonlySet
 }
 
 export function loadServerConfigFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfig {
-  const githubToken = env.GITHUB_TOKEN?.trim();
-  const mcpAuthToken = env.MCP_AUTH_TOKEN?.trim();
+  const githubToken = loadToken(env, "GITHUB_TOKEN", "GITHUB_TOKEN_FILE");
+  const mcpAuthToken = loadToken(env, "MCP_AUTH_TOKEN", "MCP_AUTH_TOKEN_FILE");
 
-  const host = env.MCP_GITHUB_HOST?.trim() || "0.0.0.0";
-  const rawPort = env.MCP_GITHUB_PORT?.trim() || "4000";
-  const port = Number.parseInt(rawPort, 10);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error("MCP_GITHUB_PORT must be an integer between 1 and 65535");
-  }
+  const { host, port } = effectiveListenAddress(env);
 
   const disabledTools = parseDisabledTools(env.DISABLE_TOOLS);
 
@@ -114,6 +111,38 @@ export function validateOperationListArguments(argumentsValue: unknown): { famil
   };
 }
 
+// Octokit reads these keys of the request parameters and of the GraphQL
+// variables as options of the request itself: baseUrl and url send the request
+// with the Authorization header to another address, method sends it with
+// another method than the operation's, request changes how the client sends
+// it, headers and mediaType set its headers, the Authorization header included
+const REST_CLIENT_OPTIONS = ["baseUrl", "url", "method", "request", "headers", "mediaType"];
+const GRAPHQL_CLIENT_OPTIONS = ["baseUrl", "request", "headers", "mediaType"];
+
+function refuseClientOptions(values: Record<string, unknown>, name: string, keys: readonly string[]): void {
+  for (const key of keys) {
+    if (Object.hasOwn(values, key)) {
+      throw new McpError(ErrorCode.InvalidParams, `${name}.${key} is a request option of the GitHub client and is not accepted`);
+    }
+  }
+}
+
+// A path value is put into the path of the request, and the URL resolves the
+// segments `.` and `..`: `/repos/../admin` becomes `/admin`. An empty value,
+// or one with a `.` or `..` segment, also percent-encoded, is refused; a slash
+// between other segments stays, because file paths and branch names carry one
+export function refuseUnsafePathValues(path: string, values: Record<string, unknown>, name = "parameters"): void {
+  for (const [key, value] of Object.entries(values)) {
+    if (!path.includes(`{${key}}`)) {
+      continue;
+    }
+    const decoded = String(value).replace(/%2e/gi, ".").replace(/%2f/gi, "/").replace(/%5c/gi, "\\");
+    if (decoded === "" || decoded.split(/[/\\]/).some((segment) => segment === "." || segment === "..")) {
+      throw new McpError(ErrorCode.InvalidParams, `${name}.${key} must not be empty and must not hold a «.» or «..» path segment`);
+    }
+  }
+}
+
 export function validateRestCallArguments(toolName: RestToolFamilyName, argumentsValue: unknown): { operationId: string; parameters: Record<string, unknown> } {
   const args = asObject(argumentsValue, "arguments");
   const operationId = args.operationId;
@@ -134,6 +163,8 @@ export function validateRestCallArguments(toolName: RestToolFamilyName, argument
 
   const rawParameters = args.parameters ?? {};
   const parameters = asObject(rawParameters, "parameters");
+  refuseClientOptions(parameters, "parameters", REST_CLIENT_OPTIONS);
+  refuseUnsafePathValues(operation.path, parameters);
 
   const clampedParameters = clampPagination(parameters) as Record<string, unknown>;
 
@@ -165,10 +196,11 @@ export function validateGraphQlArguments(argumentsValue: unknown): { operationNa
     throw new McpError(ErrorCode.InvalidParams, "query must include the provided operationName");
   }
 
-  const variables = args.variables ?? {};
+  const variables = asObject(args.variables ?? {}, "variables");
+  refuseClientOptions(variables, "variables", GRAPHQL_CLIENT_OPTIONS);
   return {
     operationName,
     query,
-    variables: clampPagination(asObject(variables, "variables")) as Record<string, unknown>
+    variables: clampPagination(variables) as Record<string, unknown>
   };
 }

@@ -1,7 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { McpError, ErrorCode } from "@modelcontextprotocol/sdk/types.js";
-import { __testing } from "./github-api-client.js";
+import { __testing, GitHubApiClient } from "./github-api-client.js";
+
+test("redactSecrets: the configured token is replaced literally, also without a GitHub prefix", () => {
+  const token = "enterprise-token-without-prefix-0123456789";
+  new GitHubApiClient(token, "http://127.0.0.1:9");
+  const err = __testing.normalizeGitHubError(Object.assign(new Error(`request failed for ${token}, again ${token}`), { status: 500 }));
+  assert.ok(!err.message.includes(token), err.message);
+  assert.equal(err.message, "MCP error -32603: GitHub API error (500): request failed for [redacted-token], again [redacted-token]");
+});
+
+test("redactSecrets: the configured token is replaced also in its URL-encoded form", () => {
+  const token = "enterprise/token+without=prefix-0123456789";
+  new GitHubApiClient(token, "http://127.0.0.1:9");
+  const err = __testing.normalizeGitHubError(Object.assign(new Error(`request failed for ${encodeURIComponent(token)}`), { status: 500 }));
+  assert.equal(err.message, "MCP error -32603: GitHub API error (500): request failed for [redacted-token]");
+});
 
 const { normalizeGitHubError, redactSecrets } = __testing;
 
