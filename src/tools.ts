@@ -150,7 +150,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
             },
             model: {
               type: "string",
-              description: "AI model for Copilot to use (e.g. 'gpt-4o', 'claude-3-7-sonnet')"
+              description: "Model identifier accepted by Copilot for this account and repository"
             }
           },
           additionalProperties: false

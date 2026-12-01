@@ -23,11 +23,24 @@ mkdir "${WORK}/bin"
 cat > "${WORK}/bin/docker" << 'FAKE'
 #!/usr/bin/env bash
 echo "$* [project=${COMPOSE_PROJECT_NAME:-}]" >> "${FAKE_DOCKER_LOG}"
+if [[ "$1" == compose && " $* " == *" down "* ]]; then
+    echo down >> "${FAKE_DOCKER_LOG}.downs"
+    [[ "${FAKE_DOWN:-}" == fail ]] && exit 1
+    [[ "${FAKE_DOWN:-}" == fail-after-first && $(wc -l < "${FAKE_DOCKER_LOG}.downs") -gt 1 ]] && exit 1
+fi
+if [[ "$1" == compose && " $* " == *" run "* && "$*" == *test-client* && "${FAKE_CLIENT:-}" == fail ]]; then
+    exit 7
+fi
+if [[ "$1" == compose && " $* " == *" rm "* && "${FAKE_RM:-}" == fail ]]; then
+    exit 1
+fi
 if [[ "$1" == ps ]]; then
     case "${FAKE_PS}" in
         fail) exit 1 ;;
-        own) echo "${FAKE_OWNER}" ;;
-        foreign) echo "ffffffff" ;;
+        own) echo "c0ffee000001 ${FAKE_OWNER}" ;;
+        foreign) echo "c0ffee000001 ffffffff" ;;
+        unlabelled) echo "c0ffee000001 " ;;
+        own_then_unlabelled) printf 'c0ffee000001 %s\nc0ffee000002 \n' "${FAKE_OWNER}" ;;
     esac
 fi
 exit 0
@@ -67,6 +80,8 @@ for suite in main auth token-file; do
     _kept "${suite}_failed_listing_keeps_the_stack_on_run" fail "${suite}" run "could not be listed"
     _kept "${suite}_container_of_another_owner_keeps_the_stack_on_stop" foreign "${suite}" stop "another owner"
     _kept "${suite}_container_of_another_owner_keeps_the_stack_on_servers" foreign "${suite}" servers "another owner"
+    _kept "${suite}_unlabelled_container_keeps_the_stack_on_stop" unlabelled "${suite}" stop "of none"
+    _kept "${suite}_own_then_unlabelled_container_keeps_the_stack_on_stop" own_then_unlabelled "${suite}" stop "of none"
 
     _run own "${suite}" stop
     if [[ ${STATUS} -eq 0 && ${CHANGED} -eq 1 ]] \
@@ -75,6 +90,43 @@ for suite in main auth token-file; do
         _pass "${suite}_own_stack_is_removed_under_the_names_of_the_checkout"
     else
         _fail "${suite}_own_stack_is_removed_under_the_names_of_the_checkout" "exit ${STATUS}, changed ${CHANGED}: $(cat "${FAKE_DOCKER_LOG}")"
+    fi
+done
+
+# a down that fails ends the command, and nothing is built or started after it
+for suite in main auth token-file; do
+    for command in stop start run; do
+        : > "${FAKE_DOCKER_LOG}"
+        OUTPUT=$(FAKE_PS=own FAKE_DOWN=fail bash "${ROOT}/tests/e2e.sh" "${suite}" "${command}" 2>&1)
+        STATUS=$?
+        if [[ ${STATUS} -ne 0 && "${OUTPUT}" == *"could not be removed"* ]] && ! grep -q -E '^(compose .* (up|run|build)|image rm)' "${FAKE_DOCKER_LOG}"; then
+            _pass "${suite}_failed_down_ends_${command}_without_a_start"
+        else
+            _fail "${suite}_failed_down_ends_${command}_without_a_start" "exit ${STATUS}: ${OUTPUT}; $(cat "${FAKE_DOCKER_LOG}")"
+        fi
+    done
+done
+
+# the final cleanup of a whole run: a removal that fails turns a green run red,
+# and a red run keeps its own status
+_final() {
+    : > "${FAKE_DOCKER_LOG}"
+    rm -f "${FAKE_DOCKER_LOG}.downs"
+    OUTPUT=$(FAKE_PS=own FAKE_DOWN=fail-after-first FAKE_CLIENT="$2" bash "${ROOT}/tests/e2e.sh" "$1" run 2>&1)
+    STATUS=$?
+}
+for suite in main auth token-file; do
+    _final "${suite}" pass
+    if [[ ${STATUS} -ne 0 && "${OUTPUT}" == *"could not be removed after the run"* ]]; then
+        _pass "${suite}_failed_final_cleanup_turns_a_green_run_red"
+    else
+        _fail "${suite}_failed_final_cleanup_turns_a_green_run_red" "exit ${STATUS}: ${OUTPUT}"
+    fi
+    _final "${suite}" fail
+    if [[ ${STATUS} -eq 7 ]]; then
+        _pass "${suite}_red_run_keeps_its_status_after_a_failed_final_cleanup"
+    else
+        _fail "${suite}_red_run_keeps_its_status_after_a_failed_final_cleanup" "exit ${STATUS}: ${OUTPUT}"
     fi
 done
 

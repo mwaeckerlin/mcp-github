@@ -127,7 +127,7 @@ export function normalizeGitHubError(error: unknown): McpError {
     if (isAssigneeError) {
       return new McpError(
         ErrorCode.InternalError,
-        'GitHub API error (422): Assigning bot/agent accounts via the REST API requires the assignee "copilot-swe-agent[bot]" and an "agent_assignment" body field. Use the dedicated "github_copilot_assign_issue" tool to assign Copilot cloud agent to an issue.'
+        'GitHub API error (422): GitHub rejected an assignee. Check its login and repository access. For Copilot, use the "github_copilot_assign_issue" tool, which supplies "copilot-swe-agent[bot]" and a default "agent_assignment" object; task settings are optional.'
       );
     }
     return new McpError(ErrorCode.InternalError, `GitHub API error (422): ${message}`);

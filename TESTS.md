@@ -2,7 +2,7 @@
 
 Register of all tests, sorted by the [FEATURES.md](FEATURES.md) number each test covers. `npm test` runs everything, locally and in the pipeline, and no test needs a real GitHub token or reaches the real GitHub. The guard `tests/docs-contract.sh` fails when a feature has no test entry here or a test carries a skip marker.
 
-## Regression Run
+## Regression run
 
 `npm test` runs `tests/regression.mjs`, which starts the groups below in this order, each as its own npm script; a failed group does not stop the groups after it. No group requires the success of another, because each builds what it uses itself; a second build of the same image within a run finds every layer in the cache.
 
@@ -18,7 +18,7 @@ Register of all tests, sorted by the [FEATURES.md](FEATURES.md) number each test
 | 8 | `e2e-auth` | `npm run test:e2e:auth` | none | a fresh stack of `test/docker-compose.auth.yml` under the project `mcp-github-auth-<hash of the checkout path>`, removed with its volumes before and after |
 | 9 | `e2e-token-file` | `npm run test:e2e:token-file` | none | a fresh stack of `test/docker-compose.token-file.yml` under the project `mcp-github-token-file-<hash of the checkout path>`, removed with its volumes before and after |
 
-One run of a checkout at a time: the run takes an exclusive `flock` on the open file `build/regression.json.lock`, and every test process it starts inherits that open file, so a second run is refused, a paused run keeps the lock, and the kernel frees it once the run and the last of its test processes have ended, also after the run itself was killed; no age and no process id decide.
+The runner takes an exclusive `flock` on the open file `build/regression.json.lock` and passes it to each direct npm child as descriptor 3. A second run is refused while the runner or that npm process holds the file open, including while the runner is paused or after it was killed. The kernel releases the lock when these descriptors close; neither file age nor a stored process ID decides admission.
 
 The journal `build/regression.json` (or the file `REGRESSION_JOURNAL` names) records the running group before it starts and its result, with the identity of the files it ran on, as soon as it ends. After a crash or an interruption, `npm test` resumes with the interrupted group and keeps every group that passed. A run first takes the groups that never passed or failed last, then the catch-up: the groups that passed on other files than the current ones. A group that passed on the current files does not run again, and `APPROVED` stands once every group has passed on the current files.
 
@@ -61,7 +61,7 @@ The double check of a feature or a fix switches one line of it off: its tests th
 - **F11** `src/commands.test.ts` › loadGatewayConfig: reads the port, defaults, rejects an invalid port.
 - **F18** `src/token-file.test.ts` › loadToken, loadServerConfigFromEnv — the token from the file, the line breaks at its end and the spaces around it removed, `GITHUB_TOKEN` alone read and trimmed, an empty `GITHUB_TOKEN_FILE` off; both variables set, a missing file, a directory, an unreadable file, an empty file, and a line break or another control character inside the token, in the file or in `GITHUB_TOKEN`, each refused with the variable in the message, for a file also the path, and without the token.
 
-## End-to-end against the simulated GitHub
+## Simulated GitHub
 
 `npm run test:e2e` starts `test/fake-github`, the server with `GITHUB_API_URL` pointing at it and a simulated token, and runs `test/e2e.mjs` in a separate container. The simulation answers with responses recorded from the real GitHub API (`test/fake-github/fixtures`) and answers 401 to a request without the simulated token. Both networks of the stack are internal, so no container reaches the internet.
 
@@ -74,14 +74,14 @@ The double check of a feature or a fix switches one line of it off: its tests th
 - **F15** `test/e2e.mjs` › every call above reaches GitHub through `GITHUB_API_URL` with the configured token; without either, the simulation answers 401 and the positive checks fail.
 - **F15** `src/validation.test.ts` › loadServerConfigFromEnv: reads GITHUB_API_URL without a trailing slash, throws when GITHUB_API_URL is no http or https address.
 
-## End-to-end without a GitHub token
+## Degraded mode
 
 `npm run test:e2e:auth` starts the server with `MCP_AUTH_TOKEN` and without `GITHUB_TOKEN` and runs `test/e2e-auth.mjs`.
 
 - **F9** `test/e2e-auth.mjs` › no token → 401, wrong token → 401, token cut short → 401, token in the query → 200, token in the header → tools/list answers.
 - **F10** `test/e2e-auth.mjs` › /healthz open without token and reports the degraded mode; the listing offers reading operations only.
 
-## End-to-end with a token file
+## Token files
 
 `npm run test:e2e:token-file` starts `test/fake-github`, a server with `GITHUB_TOKEN_FILE` pointing at a Docker secret whose value ends with a line break, and a server without any token, and runs `test/e2e-token-file.mjs`; the values stand in `test/token-file.env`. The stack is removed with its volumes at the end.
 
@@ -107,10 +107,12 @@ The double check of a feature or a fix switches one line of it off: its tests th
 
 ## Test runner
 
+- `tests/e2e-ownership.sh` › for main, auth and token-file, …_failed_down_ends_…_without_a_start, …_failed_final_cleanup_turns_a_green_run_red and …_red_run_keeps_its_status_after_a_failed_final_cleanup — failed cleanup prevents startup or fails a successful run; an earlier client failure retains its exit status.
+
 `npm run test:lock` checks the runners of the suite themselves; they belong to no feature.
 
 - `tests/regression-lock.mjs` › one_of_five_simultaneous_invocations_runs, paused_holder_keeps_its_lock, paused_holder_finishes_after_it_continues, lock_free_after_a_normal_end, lock_stays_while_a_descendant_of_a_killed_run_runs, lock_free_after_the_descendant_of_a_killed_run_ended, leftover_lock_file_does_not_hold_the_lock: the real `tests/regression.mjs` with stand-in groups; of five runs started at once one runs and four are refused, a run stopped with `SIGSTOP` keeps the lock and finishes after `SIGCONT`, the lock is free after a normal end, a run killed while its test process works keeps the lock until that process has ended, and the lock file that stays holds no lock.
-- `tests/e2e-ownership.sh` › for main, auth and token-file …_failed_listing_keeps_the_stack_on_stop, …_on_run, …_container_of_another_owner_keeps_the_stack_on_stop, …_on_servers, …_own_stack_is_removed_under_the_names_of_the_checkout, and for run, start, servers, client and stop …_changes_nothing_while_the_lock_is_held: the real `tests/e2e.sh` with a fake `docker` first in `PATH`; a failed listing or a container of another owner keeps the stack, the own stack is removed under the project and image of the checkout, and no command changes a stack while the lock of the checkout is held.
+- `tests/e2e-ownership.sh` › for main, auth and token-file …_failed_listing_keeps_the_stack_on_stop, …_on_run, …_container_of_another_owner_keeps_the_stack_on_stop, …_on_servers, …_unlabelled_container_keeps_the_stack_on_stop, …_own_then_unlabelled_container_keeps_the_stack_on_stop, …_own_stack_is_removed_under_the_names_of_the_checkout, and for run, start, servers, client and stop …_changes_nothing_while_the_lock_is_held: the real runner uses a fake Docker command that records calls and starts no stack. A failed listing, foreign owner or missing owner label preserves the stack, including a mixed listing. An owned stack is removed under this checkout's project and image names; a held checkout lock prevents mutations.
 
 ## Workflow contract
 

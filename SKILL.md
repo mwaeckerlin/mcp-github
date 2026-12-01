@@ -5,17 +5,17 @@ description: Use this skill for secure GitHub MCP usage from sandboxed agents �
 
 # MCP GitHub
 
-Secure MCP bridge for GitHub where credentials are held only on the server side.
+MCP server for GitHub with credentials held on the server.
 
-## Purpose (sandbox perspective)
+## Purpose
 
-This skill exists so sandboxed agents can use GitHub safely **without having a GitHub token**.
+Sandboxed agents use GitHub through this server while its GitHub token stays outside the sandbox.
 
-- The agent/client uses only `MCP_GITHUB_URL`.
+- The client reaches the server at `MCP_GITHUB_URL` and presents `MCP_AUTH_TOKEN` when the server requires it.
 - Only the MCP server knows and uses the GitHub token, from `GITHUB_TOKEN` or from the file `GITHUB_TOKEN_FILE` names.
 - The token must never be copied into the sandbox.
 
-## Local installation (deterministic)
+## Local installation
 
 Use these rules when told to install this skill locally.
 
@@ -46,7 +46,7 @@ Always run this preflight sequence:
 
 Do not call REST/GraphQL execution tools before preflight succeeds.
 
-## MCP transport preflight (required)
+## HTTP headers
 
 For MCP HTTP requests, the client must send an `Accept` header that allows both:
 
@@ -55,14 +55,14 @@ For MCP HTTP requests, the client must send an `Accept` header that allows both:
 
 If either is missing, the MCP transport can reject calls.
 
-## Selector requirements (common traps)
+## Operation selectors
 
 Use identifying selectors explicitly for these calls:
 
 - Any `*_rest` family tool: provide `operationId` and ensure it belongs to that family.
 - `github_graphql`: provide `operationName` and ensure the same operation name appears in `query`.
 
-## Parameter discovery workflow (how to know all parameters)
+## Parameter discovery
 
 For each REST operation, discover parameters in this order:
 
@@ -75,25 +75,25 @@ For each REST operation, discover parameters in this order:
    - `parameterNames`
 4. Build the `parameters` object for the matching family tool.
 
-`parameterNames` comes from GitHub OpenAPI metadata (`@octokit/openapi`) and is the canonical parameter name list exposed by this MCP.
+`parameterNames` comes from the operation's path and query parameters in `@octokit/openapi`. It does not list request-body fields. Read the matching GitHub REST endpoint documentation for body fields and required values, and pass them under `parameters` as well.
 
-## Example: create issue in mwaeckerlin/mcp-github
+## Issue creation
 
-Step A - discover operation:
+### Discovery
 
 Tool: `github_rest_list_operations`
 
 ```json
 {
   "family": "github_issues_rest",
-  "limit": 200,
+  "limit": 100,
   "offset": 0
 }
 ```
 
 Find operation `issues/create` and inspect `parameterNames`.
 
-Step B - execute:
+### Creation
 
 Tool: `github_issues_rest`
 
@@ -110,7 +110,7 @@ Tool: `github_issues_rest`
 }
 ```
 
-Step C - verify:
+### Verification
 
 Tool: `github_issues_rest`
 
@@ -126,7 +126,7 @@ Tool: `github_issues_rest`
 }
 ```
 
-## More practical examples
+## Recipes
 
 Get authenticated user:
 
@@ -173,7 +173,7 @@ Tool: `github_pull_requests_rest`
 }
 ```
 
-## Tool selection guide
+## Tool selection
 
 | Goal | Tool |
 |---|---|
@@ -197,7 +197,7 @@ Tool: `github_pull_requests_rest`
 | Remaining REST endpoints | `github_rest_misc` |
 | GraphQL fallback | `github_graphql` |
 
-## Complete tool list
+## Tools
 
 `github_rest_list_operations` · `github_repositories_rest` · `github_branches_rest` · `github_commits_rest` · `github_git_data_rest` · `github_pull_requests_rest` · `github_issues_rest` · `github_labels_milestones_rest` · `github_releases_tags_rest` · `github_actions_workflows_rest` · `github_checks_status_rest` · `github_discussions_projects_rest` · `github_users_orgs_teams_rest` · `github_search_rest` · `github_notifications_reactions_rest` · `github_webhooks_deployments_rest` · `github_codespaces_rest` · `github_rest_misc` · `github_graphql`
 
@@ -211,17 +211,17 @@ Tool: `github_pull_requests_rest`
 | `GitHub authentication or permission error` | Bad token or missing scopes | Fix the scopes of the token in `GITHUB_TOKEN` or `GITHUB_TOKEN_FILE` on the server side |
 | `GitHub resource not found or not accessible` | Missing access rights or wrong identifiers | Validate org/repo/path and token grants |
 | `Tool disabled by DISABLE_TOOLS` | Server-side tool restriction | Use enabled tool or update server config |
-| `GitHub API error (422)` with assignees | Wrong assignee username or missing `agent_assignment` | Use the `github_copilot_assign_issue` tool to assign Copilot |
+| `GitHub API error (422)` with assignees | GitHub rejected the assignee | Check its login and repository access. For Copilot, use `github_copilot_assign_issue`. |
 
-## Agent assignment limitation
+## Assignee errors
 
-GitHub's REST API **does not support assigning bot or app accounts** (such as Copilot) to issues via the standard `issues/add-assignees` endpoint with just an assignee name. Attempting this with `"assignees": ["Copilot"]` or `"assignees": ["copilot-swe-agent"]` returns:
+The assignee names `Copilot` and `copilot-swe-agent` omit Copilot's REST login, `copilot-swe-agent[bot]`, and can produce this error:
 
 ```text
 422 Validation Failed: {"value":"Copilot","resource":"Issue","field":"assignees","code":"invalid"}
 ```
 
-## Assigning Copilot cloud agent to issues
+## Copilot assignment
 
 GitHub Copilot cloud agent **can** be assigned to issues programmatically using the dedicated `github_copilot_assign_issue` tool. This feature is in **public preview** and requires:
 
@@ -240,7 +240,7 @@ Tool: `github_copilot_assign_issue`
 }
 ```
 
-### With optional agent assignment configuration
+### Assignment options
 
 Tool: `github_copilot_assign_issue`
 
@@ -252,8 +252,7 @@ Tool: `github_copilot_assign_issue`
   "agent_assignment": {
     "target_repo": "octo-org/octo-repo",
     "base_branch": "main",
-    "custom_instructions": "Focus on adding unit tests only. Do not modify existing code.",
-    "model": "gpt-4o"
+    "custom_instructions": "Focus on adding unit tests only. Do not modify existing code."
   }
 }
 ```
@@ -266,9 +265,9 @@ Parameters in `agent_assignment` are all optional:
 | `base_branch` | Branch to use as the base for Copilot's changes |
 | `custom_instructions` | Additional instructions for Copilot beyond the issue body |
 | `custom_agent` | Name of a custom agent profile to use |
-| `model` | AI model for Copilot to use (e.g. `gpt-4o`, `claude-3-7-sonnet`) |
+| `model` | Model identifier accepted by Copilot for this account and repository |
 
-### Verifying Copilot is available
+### Availability
 
 Before assigning, check that Copilot cloud agent is enabled in the repository via GraphQL:
 
